@@ -112,8 +112,6 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
 
     _assets = ASSETS
 
-    _bundle = ASSETS.bundle
-
     _esm = BASE_PATH / "models" / "vizzu.js"
 
     _importmap = {
@@ -142,7 +140,6 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
         self._internal_callbacks.append(
             self.param.watch(self._update_columns, "column_types")
         )
-        self._columns = self._get_columns()
         if click_handler:
             self.on_click(click_handler)
 
