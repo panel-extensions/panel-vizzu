@@ -18,16 +18,21 @@ function isPlainObject(val) {
   return val != null && typeof val === "object" && !Array.isArray(val)
 }
 
+const AGGREGATE = /^\w+\((.*?)\)$/
+
 function seriesRefsValid(spec, columns) {
   if (spec == null) {
     return true
   }
   if (typeof spec === "string") {
-    const aggregate = spec.match(/^\w+\((.*?)\)$/)
+    if (columns.has(spec)) {
+      return true
+    }
+    const aggregate = spec.match(AGGREGATE)
     if (aggregate) {
       return aggregate[1] === "" ? columns.size > 0 : columns.has(aggregate[1])
     }
-    return columns.has(spec)
+    return false
   }
   if (Array.isArray(spec)) {
     return spec.every((item) => seriesRefsValid(item, columns))
@@ -60,12 +65,32 @@ function validConfig(config, columns) {
   return true
 }
 
-function buildConfig(rawConfig) {
-  const {preset, ...cfg} = rawConfig ?? {}
-  if ("channels" in cfg && isPlainObject(cfg.channels)) {
-    cfg.channels = {...cfg.channels}
+// Vizzu reads a column called "Temp(C)" as an aggregate unless it is passed as an object.
+function literalSeries(spec, columns) {
+  if (typeof spec === "string") {
+    return columns.has(spec) && AGGREGATE.test(spec) ? {name: spec} : spec
   }
-  return preset == null ? cfg : Vizzu.presets[preset](cfg)
+  if (Array.isArray(spec)) {
+    return spec.map((item) => literalSeries(item, columns))
+  }
+  if (isPlainObject(spec)) {
+    const keys = CHANNEL_SERIES_KEYS.filter((key) => key in spec)
+    return {...spec, ...Object.fromEntries(keys.map((key) => [key, literalSeries(spec[key], columns)]))}
+  }
+  return spec
+}
+
+function buildConfig(rawConfig, columns) {
+  const {preset, ...rest} = rawConfig ?? {}
+  const cfg = preset == null ? rest : Vizzu.presets[preset](rest)
+  const channels = isPlainObject(cfg.channels)
+  const specs = {...(channels ? cfg.channels : cfg)}
+  for (const prop of channels ? Object.keys(specs) : VECTORIZED_PROPERTIES) {
+    if (prop in specs) {
+      specs[prop] = literalSeries(specs[prop], columns)
+    }
+  }
+  return channels ? {...cfg, channels: specs} : specs
 }
 
 function buildData(columns, source) {
@@ -85,7 +110,6 @@ function buildAnimOptions(model) {
 
 export function render({model, el}) {
   const container = document.createElement("div")
-  container.setAttribute("role", "img")
   container.style.width = "100%"
   container.style.height = "100%"
   el.append(container)
@@ -97,6 +121,7 @@ export function render({model, el}) {
   let initialized = false
   let rendered = false
   let destroyed = false
+  let title = null
 
   const wasmUrl = model.esm_constants.wasmUrl ?? new URL(wasmFile, import.meta.url).href
   Vizzu.options({wasmUrl})
@@ -124,7 +149,7 @@ export function render({model, el}) {
     try {
       const change = {}
       if (updates.has("config")) {
-        change.config = buildConfig(model.config)
+        change.config = buildConfig(model.config, columns)
       }
       if (updates.has("data")) {
         change.data = buildData(model._columns, model._source)
@@ -135,12 +160,14 @@ export function render({model, el}) {
       await chart.animate(change, rendered ? buildAnimOptions(model) : "0ms")
       rendered = true
       unapplied.clear()
-      if (change.config) {
-        if (typeof change.config.title === "string") {
-          container.setAttribute("aria-label", change.config.title)
-        } else {
-          container.removeAttribute("aria-label")
-        }
+      // Vizzu merges configs, so a title stays until it is replaced or cleared.
+      title = change.config && "title" in change.config ? change.config.title : title
+      if (title) {
+        container.setAttribute("role", "img")
+        container.setAttribute("aria-label", title)
+      } else {
+        container.removeAttribute("role")
+        container.removeAttribute("aria-label")
       }
     } catch (error) {
       unapplied = updates

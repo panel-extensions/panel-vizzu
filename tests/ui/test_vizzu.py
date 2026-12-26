@@ -84,13 +84,27 @@ def test_vizzu_accessible_title(page):
     clear = pn.widgets.Button(label="Clear")
     rename.on_click(lambda _: vizzu.animate({"title": "Weights"}))
     clear.on_click(lambda _: vizzu.animate({"title": None}))
-    serve_component(page, pn.Column(vizzu, rename, clear))
+    replaced = pn.widgets.Button(label="Replace")
+    replaced.on_click(lambda _: vizzu.param.update(config={k: v for k, v in CONFIG.items() if k != "title"}))
+    serve_component(page, pn.Column(vizzu, rename, replaced, clear))
     chart = page.get_by_role("img").filter(has=page.locator("canvas"))
     expect(chart).to_have_accessible_name(CONFIG["title"])
     page.get_by_role("button", name="Rename").click()
     expect(chart).to_have_accessible_name("Weights")
+    page.get_by_role("button", name="Replace").click()
+    page.wait_for_timeout(500)
+    expect(chart).to_have_accessible_name("Weights")
     page.get_by_role("button", name="Clear").click()
-    expect(chart).to_have_accessible_name("")
+    expect(chart).to_have_count(0)
+    expect(page.locator("canvas")).to_have_count(1)
+
+
+@pytest.mark.parametrize("y", ["Temp(C)", ["Temp(C)"], {"set": "Temp(C)"}, "mean(Temp(C))"])
+def test_vizzu_column_name_with_parentheses(page, y):
+    data = {"Name": ["A", "B"], "Temp(C)": [20, 30]}
+    config = {"x": "Name", "y": y, "geometry": "rectangle"}
+    serve_component(page, Vizzu(data, config=config, duration=0, width=500, height=400))
+    painted_canvas(page)
 
 
 def test_vizzu_inline_offline(page, tmp_path):
