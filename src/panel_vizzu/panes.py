@@ -193,6 +193,13 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
         for ref, (m, _) in self._models.copy().items():
             self._apply_update(named_events, msg, m.data._source.selected, ref)
 
+    def _stream(self, stream, rollover: int | None = None) -> None:
+        previous = self._data
+        super()._stream(stream, rollover)
+        # Panel 1.11 refreshes _processed but leaves _data stale for the next stream or view.
+        if self._data is previous:
+            _, self._data = self._get_data()
+
     def _apply_stream(
         self, ref: str, model: Model, stream: dict[str, t.Any], rollover: int | None,
         data: dict[str, t.Any] | None = None,  # Passed by Panel >=1.12

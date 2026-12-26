@@ -144,6 +144,15 @@ def test_vizzu_dict_stream_and_patch(document, comm):
     np.testing.assert_array_equal(model.data._source.data["x"], ["a", "b", "c"])
 
 
+def test_vizzu_stream_before_render(document, comm):
+    """New views must include all rows streamed before they were created."""
+    vizzu = Vizzu({"x": [1]})
+    vizzu.stream({"x": [2]})
+    vizzu.stream({"x": [3]})
+    model = vizzu.get_root(document, comm)
+    np.testing.assert_array_equal(model.data._source.data["x"], [1, 2, 3])
+
+
 def test_vizzu_stream_rollover(document, comm):
     """Both Panel stream signatures must update the view's nested source."""
     vizzu = Vizzu({"x": [1, 2]})
