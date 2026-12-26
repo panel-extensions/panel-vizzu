@@ -2,7 +2,7 @@
 requires = [
     "hatchling",
     "hatch-vcs",
-    "panel>=1.6.2",
+    "panel>=1.11",
     "packaging",
 ]
 build-backend = "hatchling.build"
@@ -16,6 +16,9 @@ artifacts = ["src/panel_vizzu/dist/**"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/panel_vizzu"]
 
+[tool.hatch.build.hooks.vcs]
+version-file = "src/panel_vizzu/_version.py"
+
 [tool.hatch.build.hooks.custom]
 path = 'hatch_build.py'
 
@@ -25,7 +28,7 @@ dynamic = ["version"]
 description = "Animated charting pane for Panel powered by Vizzu."
 readme = "README.md"
 license = { text = "BSD" }
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{ name = "HoloViz Developers", email = "developers@holoviz.org" }]
 maintainers = [
     { name = "Philipp Rudiger", email = "philipp@holoviz.org" },
@@ -34,8 +37,6 @@ classifiers = [
     "License :: OSI Approved :: BSD License",
     "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -49,7 +50,7 @@ classifiers = [
 dependencies = [
     "numpy",
     "packaging",
-    "panel >=1.6.2",
+    "panel >=1.11",
 ]
 
 [project.entry-points."panel.extensions"]
@@ -72,6 +73,7 @@ dev = [
     "pytest",
     "pytest-asyncio",
     "pytest-rerunfailures",
+    "pytest-timeout",
     "pytest-xdist",
     "watchfiles",
 ]
@@ -141,9 +143,10 @@ filterwarnings = [
     "ignore::UserWarning",
 ]
 testpaths = ["tests"]
+markers = ["build: build and exercise the wheel with the local toolchain"]
 
 [tool.mypy]
-python_version = '3.10'
+python_version = '3.12'
 no_implicit_optional = true
 check_untyped_defs = true
 

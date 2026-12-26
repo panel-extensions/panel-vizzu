@@ -31,6 +31,7 @@ jobs:
               - 'src/**'
               - 'tests/**'
               - 'pyproject.toml'
+              - 'pixi.toml'
               - 'hatch_build.py'
               - '.github/workflows/test.yml'
       - name: Set matrix option
@@ -50,7 +51,7 @@ jobs:
         run: |
           MATRIX=$(jq -nsc '{
               "os": ["ubuntu-latest", "macos-latest", "windows-latest"],
-              "environment": ["py310", "py313"]
+              "environment": ["py312", "py313"]
           }')
           echo "MATRIX=$MATRIX" >> $GITHUB_ENV
       - name: Set test matrix with 'full' option
@@ -58,7 +59,7 @@ jobs:
         run: |
           MATRIX=$(jq -nsc '{
               "os": ["ubuntu-latest", "macos-latest", "windows-latest"],
-              "environment": ["py310", "py311", "py312", "py313"]
+              "environment": ["py312", "py313"]
           }')
           echo "MATRIX=$MATRIX" >> $GITHUB_ENV
 
@@ -97,8 +98,6 @@ jobs:
           environments: ${{ matrix.environment }}
       - name: Install repository
         run: pixi run -e ${{ matrix.environment }} postinstall
-      - name: Compile bundle
-        run: pixi run -e ${{ matrix.environment }} compile
       - name: Run pytest
         run: pixi run -e ${{ matrix.environment }} test-coverage --color=yes
 
