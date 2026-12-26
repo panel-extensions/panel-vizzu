@@ -144,14 +144,15 @@ def test_vizzu_pandas_stream_and_patch(document, comm):
     np.testing.assert_array_equal(model.data._source.data["x"], ["a", "b", "c"])
 
 
-def test_vizzu_pandas_slice_patch(document, comm):
+@pytest.mark.parametrize(("column", "value"), [("y", 10.0), ("x", "ab")])
+def test_vizzu_pandas_slice_patch(document, comm, column, value):
     """Bokeh 3.11 requires one value per patched row (holoviz/panel#9462)."""
     vizzu = Vizzu(pd.DataFrame(DATA))
     source = vizzu.get_root(document, comm).data._source
     with patch.object(type(source), "patch", wraps=source.patch) as apply_patch:
-        vizzu.patch({"y": [(slice(0, 2), 10.0)]})
-    apply_patch.assert_called_once_with({"y": [(slice(0, 2), [10.0, 10.0])]})
-    np.testing.assert_array_equal(source.data["y"], [10.0, 10.0])
+        vizzu.patch({column: [(slice(0, 2), value)]})
+    apply_patch.assert_called_once_with({column: [(slice(0, 2), [value, value])]})
+    np.testing.assert_array_equal(source.data[column], [value, value])
 
 
 def test_vizzu_dict_stream_and_patch(document, comm):
