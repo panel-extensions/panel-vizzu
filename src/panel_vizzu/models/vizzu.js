@@ -23,7 +23,7 @@ function seriesRefsValid(spec, columns) {
     return true
   }
   if (typeof spec === "string") {
-    return columns.includes(spec)
+    return columns.has(spec)
   }
   if (Array.isArray(spec)) {
     return spec.every((item) => seriesRefsValid(item, columns))
@@ -39,11 +39,7 @@ function seriesRefsValid(spec, columns) {
   return true
 }
 
-function validConfig(config, source) {
-  if (!config || !source) {
-    return true
-  }
-  const columns = source.columns()
+function validConfig(config, columns) {
   if ("channels" in config && isPlainObject(config.channels)) {
     for (const spec of Object.values(config.channels)) {
       if (!seriesRefsValid(spec, columns)) {
@@ -107,11 +103,18 @@ export function render({model, el}) {
   Vizzu.options({wasmUrl})
   const chart = new Vizzu(container, state)
 
-  function flush() {
+  async function flush() {
     if (destroyed || animating || !pending.size) {
       return
     }
-    if (!validConfig(model.config, model._source)) {
+    // Column metadata and the source can arrive in separate notebook messages.
+    const columns = new Set(model._source.columns())
+    if (pending.has("data") && (
+      model._columns.length !== columns.size || model._columns.some(({name}) => !columns.has(name))
+    )) {
+      return
+    }
+    if (model.config && !validConfig(model.config, columns)) {
       console.warn("Vizzu config not valid given current data.")
       return
     }
@@ -127,10 +130,16 @@ export function render({model, el}) {
     }
     pending.clear()
     animating = true
-    chart.animate(change, buildAnimOptions(model)).then(() => {
+    try {
+      await chart.animate(change, buildAnimOptions(model))
+    } catch (error) {
+      if (!destroyed) {
+        console.warn("Vizzu animation failed:", error)
+      }
+    } finally {
       animating = false
       flush()
-    })
+    }
   }
 
   const queue = (prop) => {
@@ -145,6 +154,16 @@ export function render({model, el}) {
       return
     }
     initialized = true
+    vizzu.feature({
+      meta: {name: "recoverAnimationQueue"},
+      hooks: {
+        registerAnimation(context, next) {
+          // Vizzu chains each animation onto the previous promise, even if it rejected.
+          context.promise = context.promise.catch(() => vizzu)
+          next()
+        },
+      },
+    })
     vizzu.on("click", (event) => {
       model.send_msg({
         type: "click",

@@ -130,6 +130,47 @@ def test_vizzu_animate_and_stream_patch(page):
         wait_until(lambda before=before: canvas.screenshot() != before, page)
 
 
+def test_vizzu_recovers_after_invalid_geometry(page):
+    """A rejected animation must not block subsequent changes."""
+    vizzu = Vizzu(DATA, config=CONFIG, duration=0, width=500, height=300)
+    invalid = pn.widgets.Button(label="Invalid geometry")
+    circle = pn.widgets.Button(label="Circle")
+    invalid.on_click(lambda _: vizzu.animate({"geometry": "invalid"}))
+    circle.on_click(lambda _: vizzu.animate({"geometry": "circle"}))
+    serve_component(page, pn.Column(vizzu, invalid, circle))
+    canvas = painted_canvas(page)
+    with page.expect_console_message(lambda msg: msg.text.startswith("Vizzu animation failed"), timeout=5000):
+        page.get_by_role("button", name="Invalid geometry").click()
+    before = canvas.screenshot()
+    page.get_by_role("button", name="Circle").click()
+    wait_until(lambda: canvas.screenshot() != before, page)
+
+
+def test_vizzu_waits_for_matching_source(page):
+    """Column metadata can arrive in a separate message before the data."""
+    vizzu = Vizzu(DATA, config=CONFIG, duration=0, width=500, height=300)
+    columns = pn.widgets.Button(label="Add column")
+    data = pn.widgets.Button(label="Send data")
+
+    def add_column(_):
+        vizzu._columns = [*vizzu._columns, {"name": "Height", "type": "measure"}]
+        vizzu.animate({"geometry": "circle"})
+
+    columns.on_click(add_column)
+    data.on_click(lambda _: vizzu.param.update(object={**DATA, "Height": [170] * len(DATA["Name"])}))
+    messages, _ = serve_component(page, pn.Column(vizzu, columns, data))
+    canvas = painted_canvas(page)
+    before = canvas.screenshot()
+    page.clock.install()
+    page.get_by_role("button", name="Add column").click()
+    page.wait_for_function("Bokeh.documents[0].roots()[0].children[0].data._columns.length === 3")
+    page.clock.run_for(100)
+    assert canvas.screenshot() == before
+    page.get_by_role("button", name="Send data").click()
+    wait_until(lambda: canvas.screenshot() != before, page)
+    assert not any("Vizzu animation failed" in msg.text for msg in messages)
+
+
 def test_vizzu_preset(page):
     data = {
         "Year": ["2020", "2020", "2021", "2021"],
