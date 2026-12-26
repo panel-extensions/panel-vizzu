@@ -91,3 +91,5 @@ ui_screenshots/
 Thumbs.db
 
 .pixi
+pixi.lock
+src/panel_vizzu/_version.py

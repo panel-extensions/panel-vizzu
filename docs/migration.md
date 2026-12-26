@@ -1,6 +1,6 @@
 # Migrating from Panel
 
-Panel used to include the `Vizzu` pane as `pn.pane.Vizzu`. It now lives in `panel-vizzu` with the same parameters and behavior.
+Panel 1.x includes `pn.pane.Vizzu`. To use the standalone pane, install `panel-vizzu` with Python 3.12 or later and Panel 1.11 or later. The Python parameters and methods are the same.
 
 ## Imports
 
@@ -14,7 +14,7 @@ from panel_vizzu import Vizzu
 
 ## Extension
 
-`pn.extension("vizzu")` is no longer required. Vizzu and its WebAssembly binary are bundled with `panel-vizzu` and loaded on demand the first time a `Vizzu` pane is rendered. Declaring `pn.extension("vizzu")` still works on Panel versions that discover extensions via the `panel.extensions` entry point.
+`pn.extension("vizzu")` is no longer required. Panel loads the JavaScript bundle and its companion WebAssembly file on demand. See [Loading resources](index.md#loading-resources) for offline options. Declaring `pn.extension("vizzu")` still works on Panel versions that discover extensions via the `panel.extensions` entry point.
 
 ## JavaScript callbacks and model internals
 

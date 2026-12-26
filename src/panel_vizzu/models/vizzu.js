@@ -1,11 +1,5 @@
 import Vizzu from "vizzu"
-import wasmBase64 from "vizzu/cvizzu.wasm"
-
-// Using application/octet-stream tells Vizzu's Emscripten loader to skip
-// instantiateStreaming on the data URI and instantiate from ArrayBuffer directly.
-Vizzu.options({
-  wasmUrl: `data:application/octet-stream;base64,${wasmBase64}`,
-})
+import wasmFile from "vizzu/cvizzu.wasm"
 
 const VECTORIZED_PROPERTIES = [
   "x",
@@ -20,24 +14,25 @@ const VECTORIZED_PROPERTIES = [
 
 const CHANNEL_SERIES_KEYS = ["set", "attach", "detach"]
 
-function debounce(fn, wait) {
-  let timeout = null
-  return (...args) => {
-    clearTimeout(timeout)
-    timeout = setTimeout(() => fn(...args), wait)
-  }
-}
-
 function isPlainObject(val) {
   return val != null && typeof val === "object" && !Array.isArray(val)
 }
+
+const AGGREGATE = /^\w+\((.*?)\)$/
 
 function seriesRefsValid(spec, columns) {
   if (spec == null) {
     return true
   }
   if (typeof spec === "string") {
-    return columns.includes(spec)
+    if (columns.has(spec)) {
+      return true
+    }
+    const aggregate = spec.match(AGGREGATE)
+    if (aggregate) {
+      return aggregate[1] === "" ? columns.size > 0 : columns.has(aggregate[1])
+    }
+    return false
   }
   if (Array.isArray(spec)) {
     return spec.every((item) => seriesRefsValid(item, columns))
@@ -53,11 +48,7 @@ function seriesRefsValid(spec, columns) {
   return true
 }
 
-function validConfig(config, source) {
-  if (!config || !source) {
-    return true
-  }
-  const columns = source.columns()
+function validConfig(config, columns) {
   if ("channels" in config && isPlainObject(config.channels)) {
     for (const spec of Object.values(config.channels)) {
       if (!seriesRefsValid(spec, columns)) {
@@ -74,39 +65,47 @@ function validConfig(config, source) {
   return true
 }
 
-function buildConfig(rawConfig) {
-  let cfg = {...(rawConfig || {})}
-  if ("channels" in cfg && isPlainObject(cfg.channels)) {
-    cfg.channels = {...cfg.channels}
+// Vizzu reads a column called "Temp(C)" as an aggregate unless it is passed as an object.
+function literalSeries(spec, columns) {
+  if (typeof spec === "string") {
+    return columns.has(spec) && AGGREGATE.test(spec) ? {name: spec} : spec
   }
-  if (cfg.preset !== undefined) {
-    cfg = Vizzu.presets[cfg.preset](cfg)
+  if (Array.isArray(spec)) {
+    return spec.map((item) => literalSeries(item, columns))
   }
-  return cfg
+  if (isPlainObject(spec)) {
+    const keys = CHANNEL_SERIES_KEYS.filter((key) => key in spec)
+    return {...spec, ...Object.fromEntries(keys.map((key) => [key, literalSeries(spec[key], columns)]))}
+  }
+  return spec
+}
+
+function buildConfig(rawConfig, columns) {
+  const {preset, ...rest} = rawConfig ?? {}
+  const cfg = preset == null ? rest : Vizzu.presets[preset](rest)
+  const channels = isPlainObject(cfg.channels)
+  const specs = {...(channels ? cfg.channels : cfg)}
+  for (const prop of channels ? Object.keys(specs) : VECTORIZED_PROPERTIES) {
+    if (prop in specs) {
+      specs[prop] = literalSeries(specs[prop], columns)
+    }
+  }
+  return channels ? {...cfg, channels: specs} : specs
 }
 
 function buildData(columns, source) {
-  const series = []
-  if (!source) {
-    return {series}
-  }
-  for (const column of columns || []) {
-    let values = [...source.get_array(column.name)]
-    const type = (column.type === "datetime" || column.type === "date") ? "dimension" : column.type
-    if (type === "dimension") {
-      values = values.map(String)
-    }
-    series.push({...column, type, values})
-  }
+  const series = columns.map((column) => {
+    const type = ["datetime", "date"].includes(column.type) ? "dimension" : column.type
+    const data = source.get_array(column.name)
+    const values = type === "dimension" ? Array.from(data, String) : Array.from(data)
+    return {...column, type, values}
+  })
   return {series}
 }
 
 function buildAnimOptions(model) {
-  const anim = model.animation
-  if (isPlainObject(anim) && Object.keys(anim).length > 0) {
-    return {duration: `${model.duration}ms`, ...anim}
-  }
-  return `${model.duration}ms`
+  const duration = `${model.duration}ms`
+  return Object.keys(model.animation).length ? {duration, ...model.animation} : duration
 }
 
 export function render({model, el}) {
@@ -115,50 +114,76 @@ export function render({model, el}) {
   container.style.height = "100%"
   el.append(container)
 
-  const pending = []
-  let animating = true
+  const pending = new Set(["config", "data", "style"])
+  let unapplied = new Set()
+  let timeout
+  let animating = false
   let initialized = false
+  let rendered = false
   let destroyed = false
+  let title = null
 
-  const state = {
-    config: buildConfig(model.config),
-    data: buildData(model._columns, model._source),
-    style: model.style || {},
-  }
-  const chart = new Vizzu(container, state)
+  const wasmUrl = model.esm_constants.wasmUrl ?? new URL(wasmFile, import.meta.url).href
+  Vizzu.options({wasmUrl})
+  const chart = new Vizzu(container)
 
-  const flush = debounce(() => {
-    if (destroyed || animating || pending.length === 0) {
+  async function flush() {
+    if (!initialized || destroyed || animating || !pending.size) {
       return
     }
-    if (!validConfig(model.config, model._source)) {
+    // Retry a failed batch only when another change arrives.
+    const updates = new Set([...unapplied, ...pending])
+    // Column metadata and the source can arrive in separate notebook messages.
+    const columns = new Set(model._source.columns())
+    if (updates.has("data") && (
+      model._columns.length !== columns.size || model._columns.some(({name}) => !columns.has(name))
+    )) {
+      return
+    }
+    if (model.config && !validConfig(model.config, columns)) {
       console.warn("Vizzu config not valid given current data.")
       return
     }
-    const change = {}
-    for (const prop of pending.splice(0, pending.length)) {
-      if (prop === "config") {
-        change.config = buildConfig(model.config)
-      } else if (prop === "data") {
+    pending.clear()
+    animating = true
+    try {
+      const change = {}
+      if (updates.has("config")) {
+        change.config = buildConfig(model.config, columns)
+      }
+      if (updates.has("data")) {
         change.data = buildData(model._columns, model._source)
-      } else if (prop === "style") {
+      }
+      if (updates.has("style")) {
         change.style = model.style || {}
       }
-    }
-    animating = true
-    chart.animate(change, buildAnimOptions(model)).then(() => {
-      animating = false
-      if (!destroyed && pending.length > 0) {
-        flush()
+      await chart.animate(change, rendered ? buildAnimOptions(model) : "0ms")
+      rendered = true
+      unapplied.clear()
+      // Vizzu merges configs, so a title stays until it is replaced or cleared.
+      title = change.config && "title" in change.config ? change.config.title : title
+      if (title) {
+        container.setAttribute("role", "img")
+        container.setAttribute("aria-label", title)
+      } else {
+        container.removeAttribute("role")
+        container.removeAttribute("aria-label")
       }
-    })
-  }, 20)
+    } catch (error) {
+      unapplied = updates
+      if (!destroyed) {
+        console.warn("Vizzu animation failed:", error)
+      }
+    } finally {
+      animating = false
+      flush()
+    }
+  }
 
   const queue = (prop) => {
-    if (!pending.includes(prop)) {
-      pending.push(prop)
-    }
-    flush()
+    pending.add(prop)
+    clearTimeout(timeout)
+    timeout = setTimeout(flush, 20)
   }
 
   chart.initializing.then((vizzu) => {
@@ -167,6 +192,16 @@ export function render({model, el}) {
       return
     }
     initialized = true
+    vizzu.feature({
+      meta: {name: "recoverAnimationQueue"},
+      hooks: {
+        registerAnimation(context, next) {
+          // Vizzu chains each animation onto the previous promise, even if it rejected.
+          context.promise = context.promise.catch(() => vizzu)
+          next()
+        },
+      },
+    })
     vizzu.on("click", (event) => {
       model.send_msg({
         type: "click",
@@ -174,9 +209,10 @@ export function render({model, el}) {
       })
     })
     vizzu.feature("tooltip", Boolean(model.tooltip))
-    animating = false
-    if (pending.length > 0) {
-      flush()
+    flush()
+  }).catch((error) => {
+    if (!destroyed) {
+      console.error("Vizzu initialization failed:", error)
     }
   })
 
@@ -191,19 +227,19 @@ export function render({model, el}) {
 
   const source = model._source
   const onData = () => queue("data")
-  if (source) {
-    source.properties.data.change.connect(onData)
-    source.streaming.connect(onData)
-    source.patching.connect(onData)
+  const signals = [source.properties.data.change, source.streaming, source.patching]
+  for (const signal of signals) {
+    signal.connect(onData)
   }
 
   model.on("remove", () => {
     destroyed = true
-    if (source) {
-      source.properties.data.change.disconnect(onData)
-      source.streaming.disconnect(onData)
-      source.patching.disconnect(onData)
+    clearTimeout(timeout)
+    for (const signal of signals) {
+      signal.disconnect(onData)
     }
-    chart.detach()
+    if (initialized) {
+      chart.detach()
+    }
   })
 }

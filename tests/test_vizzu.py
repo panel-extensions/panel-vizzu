@@ -1,5 +1,6 @@
 import datetime as dt
 from importlib.metadata import entry_points
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -89,6 +90,24 @@ def test_vizzu_column_types_and_inference(document, comm):
     assert by_name["val"] == "measure"
 
 
+def test_vizzu_empty_list_column_is_dimension():
+    """An empty list is not a sequence of dates (holoviz/panel#9455)."""
+    vizzu = Vizzu(pd.DataFrame({"tags": [[], ["a", "b"]], "val": [1, 2]}))
+    columns = {col["name"]: col["type"] for col in vizzu._columns}
+    assert columns["tags"] == "dimension"
+    assert columns["val"] == "measure"
+
+
+@pytest.mark.parametrize("tags", [[[], ["a"]], [[], []], [[1], [2]]])
+def test_vizzu_list_valued_dict_column(tags):
+    assert Vizzu({"tags": tags})._columns == [{"name": "tags", "type": "dimension"}]
+
+
+def test_vizzu_nullable_boolean_is_dimension():
+    vizzu = Vizzu(pd.DataFrame({"flag": [True, None]}))
+    assert {"name": "flag", "type": "dimension"} in vizzu._columns
+
+
 def test_vizzu_indexless_data(frame, document, comm):
     vizzu = Vizzu(frame)
     model = vizzu.get_root(document, comm)
@@ -125,6 +144,17 @@ def test_vizzu_pandas_stream_and_patch(document, comm):
     np.testing.assert_array_equal(model.data._source.data["x"], ["a", "b", "c"])
 
 
+@pytest.mark.parametrize(("column", "value"), [("y", 10.0), ("x", "ab")])
+def test_vizzu_pandas_slice_patch(document, comm, column, value):
+    """Bokeh 3.11 requires one value per patched row (holoviz/panel#9462)."""
+    vizzu = Vizzu(pd.DataFrame(DATA))
+    source = vizzu.get_root(document, comm).data._source
+    with patch.object(type(source), "patch", wraps=source.patch) as apply_patch:
+        vizzu.patch({column: [(slice(0, 2), value)]})
+    apply_patch.assert_called_once_with({column: [(slice(0, 2), [value, value])]})
+    np.testing.assert_array_equal(source.data[column], [value, value])
+
+
 def test_vizzu_dict_stream_and_patch(document, comm):
     vizzu = Vizzu({"x": ["a", "b"], "y": [1.0, 2.0]})
     model = vizzu.get_root(document, comm)
@@ -134,6 +164,23 @@ def test_vizzu_dict_stream_and_patch(document, comm):
 
     np.testing.assert_array_equal(model.data._source.data["y"], [10.0, 2.0, 3.0])
     np.testing.assert_array_equal(model.data._source.data["x"], ["a", "b", "c"])
+
+
+def test_vizzu_stream_before_render(document, comm):
+    """New views must include all rows streamed before they were created."""
+    vizzu = Vizzu({"x": [1]})
+    vizzu.stream({"x": [2]})
+    vizzu.stream({"x": [3]})
+    model = vizzu.get_root(document, comm)
+    np.testing.assert_array_equal(model.data._source.data["x"], [1, 2, 3])
+
+
+def test_vizzu_stream_rollover(document, comm):
+    """Both Panel stream signatures must update the view's nested source."""
+    vizzu = Vizzu({"x": [1, 2]})
+    model = vizzu.get_root(document, comm)
+    vizzu.stream({"x": [3]}, rollover=2)
+    np.testing.assert_array_equal(model.data._source.data["x"], [2, 3])
 
 
 def test_vizzu_animate(document, comm):
@@ -173,6 +220,14 @@ def test_vizzu_click_callbacks():
     assert vizzu.click == payload
     assert received == [payload]
     assert extra == [payload]
+
+
+def test_vizzu_ignores_missing_click_data():
+    received = []
+    vizzu = Vizzu(DATA, on_click=received.append)
+    vizzu._handle_msg({"type": "click"})
+    vizzu._handle_msg({"type": "click", "data": None})
+    assert not received
 
 
 def test_vizzu_clone_and_multiple_documents(comm):
