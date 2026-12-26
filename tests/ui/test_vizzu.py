@@ -72,6 +72,27 @@ def test_vizzu_no_console_errors(page):
     assert bbox["height"] == 400
 
 
+@pytest.mark.parametrize("expression", ["count()", "mean(Weight)"])
+def test_vizzu_aggregator_channel(page, expression):
+    serve_component(page, Vizzu(DATA, config={**CONFIG, "y": expression}, width=500, height=300))
+    painted_canvas(page)
+
+
+def test_vizzu_accessible_title(page):
+    vizzu = Vizzu(DATA, config=CONFIG, duration=0, width=500, height=300)
+    rename = pn.widgets.Button(label="Rename")
+    clear = pn.widgets.Button(label="Clear")
+    rename.on_click(lambda _: vizzu.animate({"title": "Weights"}))
+    clear.on_click(lambda _: vizzu.animate({"title": None}))
+    serve_component(page, pn.Column(vizzu, rename, clear))
+    chart = page.get_by_role("img").filter(has=page.locator("canvas"))
+    expect(chart).to_have_accessible_name(CONFIG["title"])
+    page.get_by_role("button", name="Rename").click()
+    expect(chart).to_have_accessible_name("Weights")
+    page.get_by_role("button", name="Clear").click()
+    expect(chart).to_have_accessible_name("")
+
+
 def test_vizzu_inline_offline(page, tmp_path):
     """An inline export must render without a server or a sibling wasm file."""
     path = tmp_path / "chart.html"
@@ -168,6 +189,31 @@ def test_vizzu_recovers_after_invalid_geometry(page):
     wait_until(lambda: canvas.screenshot() != before, page)
 
 
+def test_vizzu_retries_failed_batch(page):
+    """Correcting a preset should also apply data and style from the failed update."""
+    vizzu = Vizzu(DATA, config=CONFIG, duration=0, width=500, height=300)
+    invalid = pn.widgets.Button(label="Invalid preset")
+    restore = pn.widgets.Button(label="Restore")
+    invalid.on_click(lambda _: vizzu.animate({
+        "config": {"preset": "invalid"},
+        "data": {"Name": ["New"], "Weight": [120]},
+        "style": {"backgroundColor": "#ff0000"},
+    }))
+    restore.on_click(lambda _: vizzu.animate({"preset": "column"}))
+    serve_component(page, pn.Column(vizzu, invalid, restore))
+    canvas = painted_canvas(page)
+    with page.expect_console_message(lambda msg: msg.text.startswith("Vizzu animation failed"), timeout=5000):
+        page.get_by_role("button", name="Invalid preset").click()
+    page.get_by_role("button", name="Restore").click()
+    wait_until(lambda: canvas.evaluate("""canvas => {
+        const [r, g, b] = canvas.getContext('2d').getImageData(1, 1, 1, 1).data
+        return r === 255 && g === 0 && b === 0
+    }"""), page)
+    canvas.click()
+    wait_until(lambda: vizzu.click is not None, page)
+    assert vizzu.click["categories"] == {"Name": "New"}
+
+
 def test_vizzu_waits_for_matching_source(page):
     """Column metadata can arrive in a separate message before the data."""
     vizzu = Vizzu(DATA, config=CONFIG, duration=0, width=500, height=300)
@@ -208,6 +254,18 @@ def test_vizzu_preset(page):
     )
     serve_component(page, vizzu)
     painted_canvas(page)
+
+
+def test_vizzu_clear_preset(page):
+    vizzu = Vizzu(DATA, config={"preset": "column", "x": "Name", "y": "Weight"}, duration=0, width=500, height=300)
+    clear = pn.widgets.Button(label="Clear preset")
+    clear.on_click(lambda _: vizzu.animate({"preset": None, "geometry": "circle"}))
+    messages, _ = serve_component(page, pn.Column(vizzu, clear))
+    canvas = painted_canvas(page)
+    before = canvas.screenshot()
+    page.get_by_role("button", name="Clear preset").click()
+    wait_until(lambda: canvas.screenshot() != before, page)
+    assert not any("Vizzu animation failed" in msg.text for msg in messages)
 
 
 def test_vizzu_remove_and_restore(page):

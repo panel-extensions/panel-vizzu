@@ -23,6 +23,10 @@ function seriesRefsValid(spec, columns) {
     return true
   }
   if (typeof spec === "string") {
+    const aggregate = spec.match(/^\w+\((.*?)\)$/)
+    if (aggregate) {
+      return aggregate[1] === "" ? columns.size > 0 : columns.has(aggregate[1])
+    }
     return columns.has(spec)
   }
   if (Array.isArray(spec)) {
@@ -57,14 +61,11 @@ function validConfig(config, columns) {
 }
 
 function buildConfig(rawConfig) {
-  let cfg = {...(rawConfig || {})}
+  const {preset, ...cfg} = rawConfig ?? {}
   if ("channels" in cfg && isPlainObject(cfg.channels)) {
     cfg.channels = {...cfg.channels}
   }
-  if (cfg.preset !== undefined) {
-    cfg = Vizzu.presets[cfg.preset](cfg)
-  }
-  return cfg
+  return preset == null ? cfg : Vizzu.presets[preset](cfg)
 }
 
 function buildData(columns, source) {
@@ -84,12 +85,13 @@ function buildAnimOptions(model) {
 
 export function render({model, el}) {
   const container = document.createElement("div")
+  container.setAttribute("role", "img")
   container.style.width = "100%"
   container.style.height = "100%"
   el.append(container)
 
-  const initial = new Set(["config", "data", "style"])
-  let pending = new Set(initial)
+  const pending = new Set(["config", "data", "style"])
+  let unapplied = new Set()
   let timeout
   let animating = false
   let initialized = false
@@ -104,8 +106,8 @@ export function render({model, el}) {
     if (!initialized || destroyed || animating || !pending.size) {
       return
     }
-    // A rejected first frame still needs its data and style on the next change.
-    const updates = rendered ? pending : initial
+    // Retry a failed batch only when another change arrives.
+    const updates = new Set([...unapplied, ...pending])
     // Column metadata and the source can arrive in separate notebook messages.
     const columns = new Set(model._source.columns())
     if (updates.has("data") && (
@@ -117,7 +119,7 @@ export function render({model, el}) {
       console.warn("Vizzu config not valid given current data.")
       return
     }
-    pending = new Set()
+    pending.clear()
     animating = true
     try {
       const change = {}
@@ -132,7 +134,16 @@ export function render({model, el}) {
       }
       await chart.animate(change, rendered ? buildAnimOptions(model) : "0ms")
       rendered = true
+      unapplied.clear()
+      if (change.config) {
+        if (typeof change.config.title === "string") {
+          container.setAttribute("aria-label", change.config.title)
+        } else {
+          container.removeAttribute("aria-label")
+        }
+      }
     } catch (error) {
+      unapplied = updates
       if (!destroyed) {
         console.warn("Vizzu animation failed:", error)
       }
