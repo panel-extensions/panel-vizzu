@@ -89,6 +89,14 @@ def test_vizzu_column_types_and_inference(document, comm):
     assert by_name["val"] == "measure"
 
 
+def test_vizzu_empty_list_column_is_dimension():
+    """An empty list is not a sequence of dates (holoviz/panel#9455)."""
+    vizzu = Vizzu(pd.DataFrame({"tags": [[], ["a", "b"]], "val": [1, 2]}))
+    columns = {col["name"]: col["type"] for col in vizzu._columns}
+    assert columns["tags"] == "dimension"
+    assert columns["val"] == "measure"
+
+
 def test_vizzu_indexless_data(frame, document, comm):
     vizzu = Vizzu(frame)
     model = vizzu.get_root(document, comm)
@@ -134,6 +142,14 @@ def test_vizzu_dict_stream_and_patch(document, comm):
 
     np.testing.assert_array_equal(model.data._source.data["y"], [10.0, 2.0, 3.0])
     np.testing.assert_array_equal(model.data._source.data["x"], ["a", "b", "c"])
+
+
+def test_vizzu_stream_rollover(document, comm):
+    """Both Panel stream signatures must update the view's nested source."""
+    vizzu = Vizzu({"x": [1, 2]})
+    model = vizzu.get_root(document, comm)
+    vizzu.stream({"x": [3]}, rollover=2)
+    np.testing.assert_array_equal(model.data._source.data["x"], [2, 3])
 
 
 def test_vizzu_animate(document, comm):

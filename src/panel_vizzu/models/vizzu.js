@@ -1,11 +1,5 @@
 import Vizzu from "vizzu"
-import wasmBase64 from "vizzu/cvizzu.wasm"
-
-// Using application/octet-stream tells Vizzu's Emscripten loader to skip
-// instantiateStreaming on the data URI and instantiate from ArrayBuffer directly.
-Vizzu.options({
-  wasmUrl: `data:application/octet-stream;base64,${wasmBase64}`,
-})
+import wasmFile from "vizzu/cvizzu.wasm"
 
 const VECTORIZED_PROPERTIES = [
   "x",
@@ -19,14 +13,6 @@ const VECTORIZED_PROPERTIES = [
 ]
 
 const CHANNEL_SERIES_KEYS = ["set", "attach", "detach"]
-
-function debounce(fn, wait) {
-  let timeout = null
-  return (...args) => {
-    clearTimeout(timeout)
-    timeout = setTimeout(() => fn(...args), wait)
-  }
-}
 
 function isPlainObject(val) {
   return val != null && typeof val === "object" && !Array.isArray(val)
@@ -86,27 +72,18 @@ function buildConfig(rawConfig) {
 }
 
 function buildData(columns, source) {
-  const series = []
-  if (!source) {
-    return {series}
-  }
-  for (const column of columns || []) {
-    let values = [...source.get_array(column.name)]
-    const type = (column.type === "datetime" || column.type === "date") ? "dimension" : column.type
-    if (type === "dimension") {
-      values = values.map(String)
-    }
-    series.push({...column, type, values})
-  }
+  const series = columns.map((column) => {
+    const type = ["datetime", "date"].includes(column.type) ? "dimension" : column.type
+    const data = source.get_array(column.name)
+    const values = type === "dimension" ? Array.from(data, String) : Array.from(data)
+    return {...column, type, values}
+  })
   return {series}
 }
 
 function buildAnimOptions(model) {
-  const anim = model.animation
-  if (isPlainObject(anim) && Object.keys(anim).length > 0) {
-    return {duration: `${model.duration}ms`, ...anim}
-  }
-  return `${model.duration}ms`
+  const duration = `${model.duration}ms`
+  return Object.keys(model.animation).length ? {duration, ...model.animation} : duration
 }
 
 export function render({model, el}) {
@@ -115,7 +92,8 @@ export function render({model, el}) {
   container.style.height = "100%"
   el.append(container)
 
-  const pending = []
+  const pending = new Set()
+  let timeout
   let animating = true
   let initialized = false
   let destroyed = false
@@ -125,10 +103,12 @@ export function render({model, el}) {
     data: buildData(model._columns, model._source),
     style: model.style || {},
   }
+  const wasmUrl = model.esm_constants.wasmUrl ?? new URL(wasmFile, import.meta.url).href
+  Vizzu.options({wasmUrl})
   const chart = new Vizzu(container, state)
 
-  const flush = debounce(() => {
-    if (destroyed || animating || pending.length === 0) {
+  function flush() {
+    if (destroyed || animating || !pending.size) {
       return
     }
     if (!validConfig(model.config, model._source)) {
@@ -136,7 +116,7 @@ export function render({model, el}) {
       return
     }
     const change = {}
-    for (const prop of pending.splice(0, pending.length)) {
+    for (const prop of pending) {
       if (prop === "config") {
         change.config = buildConfig(model.config)
       } else if (prop === "data") {
@@ -145,20 +125,18 @@ export function render({model, el}) {
         change.style = model.style || {}
       }
     }
+    pending.clear()
     animating = true
     chart.animate(change, buildAnimOptions(model)).then(() => {
       animating = false
-      if (!destroyed && pending.length > 0) {
-        flush()
-      }
+      flush()
     })
-  }, 20)
+  }
 
   const queue = (prop) => {
-    if (!pending.includes(prop)) {
-      pending.push(prop)
-    }
-    flush()
+    pending.add(prop)
+    clearTimeout(timeout)
+    timeout = setTimeout(flush, 20)
   }
 
   chart.initializing.then((vizzu) => {
@@ -175,9 +153,7 @@ export function render({model, el}) {
     })
     vizzu.feature("tooltip", Boolean(model.tooltip))
     animating = false
-    if (pending.length > 0) {
-      flush()
-    }
+    flush()
   })
 
   model.on("config", () => queue("config"))
@@ -191,19 +167,19 @@ export function render({model, el}) {
 
   const source = model._source
   const onData = () => queue("data")
-  if (source) {
-    source.properties.data.change.connect(onData)
-    source.streaming.connect(onData)
-    source.patching.connect(onData)
+  const signals = [source.properties.data.change, source.streaming, source.patching]
+  for (const signal of signals) {
+    signal.connect(onData)
   }
 
   model.on("remove", () => {
     destroyed = true
-    if (source) {
-      source.properties.data.change.disconnect(onData)
-      source.streaming.disconnect(onData)
-      source.patching.disconnect(onData)
+    clearTimeout(timeout)
+    for (const signal of signals) {
+      signal.disconnect(onData)
     }
-    chart.detach()
+    if (initialized) {
+      chart.detach()
+    }
   })
 }
