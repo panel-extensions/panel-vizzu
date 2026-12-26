@@ -1,5 +1,6 @@
 import datetime as dt
 from importlib.metadata import entry_points
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -97,6 +98,16 @@ def test_vizzu_empty_list_column_is_dimension():
     assert columns["val"] == "measure"
 
 
+@pytest.mark.parametrize("tags", [[[], ["a"]], [[], []], [[1], [2]]])
+def test_vizzu_list_valued_dict_column(tags):
+    assert Vizzu({"tags": tags})._columns == [{"name": "tags", "type": "dimension"}]
+
+
+def test_vizzu_nullable_boolean_is_dimension():
+    vizzu = Vizzu(pd.DataFrame({"flag": [True, None]}))
+    assert {"name": "flag", "type": "dimension"} in vizzu._columns
+
+
 def test_vizzu_indexless_data(frame, document, comm):
     vizzu = Vizzu(frame)
     model = vizzu.get_root(document, comm)
@@ -131,6 +142,16 @@ def test_vizzu_pandas_stream_and_patch(document, comm):
 
     np.testing.assert_array_equal(model.data._source.data["y"], [10.0, 2.0, 3.0])
     np.testing.assert_array_equal(model.data._source.data["x"], ["a", "b", "c"])
+
+
+def test_vizzu_pandas_slice_patch(document, comm):
+    """Bokeh 3.11 requires one value per patched row (holoviz/panel#9462)."""
+    vizzu = Vizzu(pd.DataFrame(DATA))
+    source = vizzu.get_root(document, comm).data._source
+    with patch.object(type(source), "patch", wraps=source.patch) as apply_patch:
+        vizzu.patch({"y": [(slice(0, 2), 10.0)]})
+    apply_patch.assert_called_once_with({"y": [(slice(0, 2), [10.0, 10.0])]})
+    np.testing.assert_array_equal(source.data["y"], [10.0, 10.0])
 
 
 def test_vizzu_dict_stream_and_patch(document, comm):
@@ -198,6 +219,14 @@ def test_vizzu_click_callbacks():
     assert vizzu.click == payload
     assert received == [payload]
     assert extra == [payload]
+
+
+def test_vizzu_ignores_missing_click_data():
+    received = []
+    vizzu = Vizzu(DATA, on_click=received.append)
+    vizzu._handle_msg({"type": "click"})
+    vizzu._handle_msg({"type": "click", "data": None})
+    assert not received
 
 
 def test_vizzu_clone_and_multiple_documents(comm):

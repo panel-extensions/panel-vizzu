@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import sys
 import typing as t
+from functools import lru_cache
 from pathlib import Path
 
 import bokeh.core.properties as bp
@@ -26,7 +27,8 @@ if t.TYPE_CHECKING:
 
     from bokeh.document import Document
     from bokeh.model import Model
-    from pyviz_comms import Comm
+    from bokeh.models.sources import Patches
+    from pyviz_comms import Comm  # type: ignore[import-untyped]
 
 VIZZU_VERSION = "0.17.1"
 
@@ -38,8 +40,19 @@ _STRETCH_WIDTH = ("stretch_width", "stretch_both", "scale_width", "scale_both")
 _STRETCH_HEIGHT = ("stretch_height", "stretch_both", "scale_height", "scale_both")
 
 
+@lru_cache(maxsize=1)
+def _wasm_url(path: Path, mtime_ns: int) -> str:
+    wasm = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:application/octet-stream;base64,{wasm}"
+
+
 def _column_type(values) -> str:
-    array = np.asarray(values)
+    try:
+        array = np.asarray(values)
+    except ValueError:  # Ragged lists cannot form a NumPy array.
+        return "dimension"
+    if array.ndim > 1:
+        return "dimension"
     if array.dtype.kind == "M":
         return "datetime"
     if array.dtype.kind in "uif":
@@ -48,8 +61,7 @@ def _column_type(values) -> str:
         return "dimension"
 
     value = array[0]
-    # Panel 1.11 and 1.12 treat an empty list as a list of dates.
-    if isinstance(value, list) and not value:
+    if isinstance(value, (bool, list)):
         return "dimension"
     if isdatetime(value) or ("pandas" in sys.modules and isinstance(value, sys.modules["pandas"].Period)):
         return "datetime"
@@ -166,6 +178,8 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
         return data, {str(k): v for k, v in cols.items()}
 
     def _get_columns(self) -> list[dict[str, str]]:
+        if self._data is None:
+            return []
         return [
             {"name": name, "type": self.column_types[name] if name in self.column_types else _column_type(values)}
             for name, values in self._data.items()
@@ -181,7 +195,7 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
         msg = {"data": self._data}
         named_events = {event.name: event for event in events}
         for ref, (m, _) in self._models.copy().items():
-            self._apply_update(named_events, msg, m.data._source, ref)
+            self._apply_update(named_events, msg, self._get_source(m), ref)
 
     @updating
     def _update_selected(
@@ -191,7 +205,7 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
         msg = {"indices": indices}
         named_events = {event.name: event for event in events}
         for ref, (m, _) in self._models.copy().items():
-            self._apply_update(named_events, msg, m.data._source.selected, ref)
+            self._apply_update(named_events, msg, self._get_source(m).selected, ref)
 
     def _stream(self, stream, rollover: int | None = None) -> None:
         previous = self._data
@@ -206,14 +220,31 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
     ) -> None:
         self._changing[ref] = ["data"]
         try:
-            model.data._source.stream(stream, rollover)
+            self._get_source(model).stream(stream, rollover)
         finally:
             del self._changing[ref]
 
-    def _apply_patch(self, ref: str, model: Model, patch: dict[str, t.Any]) -> None:
+    def _get_source(self, model: Model) -> ColumnDataSource:
+        assert isinstance(model, self._bokeh_model)
+        data: t.Any = model.data  # The data model is generated from Vizzu's parameters.
+        return data._source
+
+    def _apply_patch(self, ref: str, model: Model, patch: Patches) -> None:
+        source = self._get_source(model)
+        # Bokeh 3.11 requires one value per row. Panel 1.11 and 1.12 lack _repeat_slice_scalars.
+        patch = {
+            column: [
+                (index, [value] * len(range(*index.indices(len(source.data[column])))))
+                if isinstance(index, slice) and column in source.data
+                and (isinstance(value, (str, bytes)) or not hasattr(value, "__len__"))
+                else (index, value)
+                for index, value in patches
+            ]
+            for column, patches in patch.items()
+        }
         self._changing[ref] = ["data"]
         try:
-            model.data._source.patch(patch)
+            source.patch(patch)
         finally:
             del self._changing[ref]
 
@@ -238,8 +269,8 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
         props["data"]._source = ColumnDataSource(data=self._data)
         if props["bundle"] != "url":
             # Blob modules have no base URL for resolving the sibling wasm file.
-            wasm = base64.b64encode((DIST_PATH / "cvizzu.wasm").read_bytes()).decode("ascii")
-            props["data"].esm_constants = {**self._constants, "wasmUrl": f"data:application/octet-stream;base64,{wasm}"}
+            wasm = self._assets.dist / "cvizzu.wasm"
+            props["data"].esm_constants = {**self._constants, "wasmUrl": _wasm_url(wasm, wasm.stat().st_mtime_ns)}
         sizing_mode = props.get("sizing_mode") or self.sizing_mode
         if props.get("width") is None and sizing_mode not in _STRETCH_WIDTH:
             props["width"] = 300
@@ -250,6 +281,8 @@ class Vizzu(BundledComponent, JSComponent, Pane, SyncableData):
     def _handle_msg(self, data: t.Any) -> None:
         if isinstance(data, dict) and data.get("type") == "click":
             click_data = data.get("data")
+            if not isinstance(click_data, dict):
+                return
             self.click = click_data
             for handler in self._event_handlers:
                 handler(click_data)

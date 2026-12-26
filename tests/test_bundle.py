@@ -66,6 +66,24 @@ def test_save(resource, version):
     assert (wasm in content) == (not use_cdn)
 
 
+def test_inline_wasm_uses_current_assets(monkeypatch, tmp_path):
+    """Inline charts reuse the encoded wasm until the file changes."""
+    monkeypatch.setattr(_bundle, "extension_dirs", _bundle.extension_dirs.copy())
+    assets = replace(ASSETS, dist=tmp_path, version="1.2.3.dev1")
+    monkeypatch.setattr(Vizzu, "_assets", assets)
+    shutil.copy(ASSETS.bundle, assets.bundle)
+    wasm = tmp_path / "cvizzu.wasm"
+    wasm.write_bytes(b"first")
+    with config.set(inline=True):
+        first = Vizzu().get_root().data.esm_constants["wasmUrl"]
+        assert first.endswith(base64.b64encode(b"first").decode())
+        assert Vizzu().get_root().data.esm_constants["wasmUrl"] is first
+        mtime = wasm.stat().st_mtime + 1
+        wasm.write_bytes(b"second")
+        os.utime(wasm, (mtime, mtime))
+        assert Vizzu().get_root().data.esm_constants["wasmUrl"].endswith(base64.b64encode(b"second").decode())
+
+
 @pytest.mark.build
 @pytest.mark.skipif(
     not all(shutil.which(cmd) for cmd in ("npm", "esbuild")) or not all(find_spec(pkg) for pkg in ("hatchling", "hatch_vcs")),
@@ -86,8 +104,9 @@ def test_vendored_wheel(tmp_path):
         for name in wheel.namelist():
             if name.startswith("panel_vizzu/"):
                 wheel.extract(name, tmp_path / "hostpkg/_vendor")
-    subprocess.run([sys.executable, "-c", """
+    subprocess.run([sys.executable, "-E", "-c", """
 import asyncio
+import sys
 from pathlib import Path
 
 from panel.io.server import get_server
@@ -95,6 +114,7 @@ from tornado.httpclient import AsyncHTTPClient
 
 from hostpkg._vendor.panel_vizzu import Vizzu, __version__
 
+assert 'panel_vizzu' not in sys.modules
 assert __version__ == '9.8.7'
 dist = Path('hostpkg/_vendor/panel_vizzu/dist').resolve()
 assert Vizzu._bundle_path == dist / 'panel-vizzu.bundle.js'
