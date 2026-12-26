@@ -1,10 +1,17 @@
 """UI tests rendering the Vizzu pane in a browser."""
 
-import numpy as np
-import pytest
-from panel.tests.util import serve_component, wait_until
+from dataclasses import replace
 
-from panel_vizzu import VIZZU_VERSION, Vizzu
+import numpy as np
+import panel as pn
+import pytest
+from bokeh.resources import INLINE
+from panel.io import resources
+from panel.io.save import file_html
+from panel.tests.util import CDN_DIST_PATTERN, serve_component, serve_local_dist, wait_until
+
+from panel_vizzu import Vizzu, _bundle
+from panel_vizzu.panes import ASSETS
 
 pytest.importorskip("playwright")
 
@@ -25,96 +32,102 @@ CONFIG = {
 }
 
 
-def test_can_import_version():
-    assert VIZZU_VERSION
+@pytest.fixture(autouse=True)
+def check_errors(page):
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+    def record_error(msg):
+        if msg.type == "error" and "favicon" not in msg.location["url"]:
+            errors.append((msg.location["url"], msg.text))
+
+    page.on("console", record_error)
+    yield
+    assert not errors
+
+
+def painted_canvas(page):
+    canvas = page.locator("canvas")
+    expect(canvas).to_be_visible()
+    # Vizzu creates the canvas before WebAssembly has drawn the first marker.
+    wait_until(lambda: canvas.evaluate("""canvas => {
+        const {width, height} = canvas
+        const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data
+        for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i + 3] && Math.abs(pixels[i] - pixels[i + 2]) > 30) return true
+        }
+        return false
+    }"""), page, timeout=10000)
+    return canvas
 
 
 def test_vizzu_no_console_errors(page):
-    vizzu = Vizzu(
-        DATA,
-        config=CONFIG,
-        duration=400,
-        height=400,
-        sizing_mode="stretch_width",
-        tooltip=True,
-    )
-
-    msgs, _ = serve_component(page, vizzu)
-
-    canvas = page.locator("canvas")
-    expect(canvas).to_have_count(1)
-
-    bbox = canvas.bounding_box()
-
+    vizzu = Vizzu(DATA, config=CONFIG, duration=400, height=400, sizing_mode="stretch_width", tooltip=True)
+    with page.expect_response("**/static/extensions/panel-vizzu/cvizzu.wasm") as wasm:
+        serve_component(page, vizzu)
+    assert wasm.value.ok
+    bbox = painted_canvas(page).bounding_box()
     assert bbox["width"] > 0
     assert bbox["height"] == 400
-    assert [msg for msg in msgs if msg.type == "error" and "favicon" not in msg.location["url"]] == []
+
+
+def test_vizzu_inline_offline(page, tmp_path):
+    """An inline export must render without a server or a sibling wasm file."""
+    path = tmp_path / "chart.html"
+    Vizzu(DATA, config=CONFIG, width=500, height=400).save(str(path), resources=INLINE)
+    page.context.set_offline(True)
+    page.goto(path.as_uri())
+    painted_canvas(page)
+
+
+def test_vizzu_release_bundle(page, document, monkeypatch):
+    """A CDN module resolves wasm against its own URL, not the notebook URL."""
+    monkeypatch.setattr(_bundle, "EXTENSION_CDN", resources.EXTENSION_CDN.copy())
+    monkeypatch.setattr(Vizzu, "_assets", replace(ASSETS, version="1.2.3"))
+    with resources.set_resource_mode("cdn"):
+        model = Vizzu(DATA, config=CONFIG, width=500, height=400).get_root(document)
+
+    cdn = "https://cdn.holoviz.org/panel-vizzu/v1.2.3"
+    headers = {"Access-Control-Allow-Origin": "*"}
+    page.route("**/*", lambda route: route.abort())
+    page.route(CDN_DIST_PATTERN, serve_local_dist)
+    page.route(f"{cdn}/panel-vizzu.bundle.js", lambda route: route.fulfill(path=ASSETS.bundle, headers=headers, content_type="text/javascript"))
+    page.route(f"{cdn}/cvizzu.wasm", lambda route: route.fulfill(path=ASSETS.dist / "cvizzu.wasm", headers=headers, content_type="application/wasm"))
+    page.set_content(file_html(model, INLINE))
+    painted_canvas(page)
 
 
 def test_vizzu_click(page):
-    vizzu = Vizzu(
-        DATA,
-        config=CONFIG,
-        duration=400,
-        height=400,
-        sizing_mode="stretch_width",
-        tooltip=True,
-    )
-
+    vizzu = Vizzu(DATA, config=CONFIG, duration=400, height=400, sizing_mode="stretch_width", tooltip=True)
     clicks = []
     vizzu.on_click(clicks.append)
+    serve_component(page, vizzu)
 
-    msgs, _ = serve_component(page, vizzu)
-
-    canvas = page.locator("canvas")
-    expect(canvas).to_have_count(1)
-
+    canvas = painted_canvas(page)
     bbox = canvas.bounding_box()
-
-    # Wait for initial animation to settle so markers are at their final positions.
-    page.wait_for_timeout(600)
-    page.mouse.click(bbox["x"] + bbox["width"] // 2, bbox["y"] + bbox["height"] - 100)
-
+    canvas.click(position={"x": bbox["width"] // 2, "y": bbox["height"] - 100})
     wait_until(lambda: len(clicks) == 1, page)
-
     assert clicks[0]["categories"] == {"Name": "Patrick"}
     assert vizzu.click["categories"] == {"Name": "Patrick"}
-    assert [msg for msg in msgs if msg.type == "error" and "favicon" not in msg.location["url"]] == []
 
 
 def test_vizzu_animate_and_stream_patch(page):
     vizzu = Vizzu(
         {"Name": ["Alice", "Bob", "Ted"], "Weight": [60, 80, 90]},
-        config=CONFIG,
-        duration=150,
-        height=300,
-        width=500,
-        tooltip=False,
+        config=CONFIG, duration=0, height=300, width=500,
     )
+    circle, stream, patch, style = [pn.widgets.Button(label=label) for label in ("Circle", "Stream", "Patch", "Style")]
+    circle.on_click(lambda _: vizzu.animate({"geometry": "circle"}))
+    stream.on_click(lambda _: vizzu.stream({"Name": ["Patrick"], "Weight": [120]}))
+    patch.on_click(lambda _: vizzu.patch({"Weight": [(0, 140)]}))
+    style.on_click(lambda _: vizzu.param.update(tooltip=True, style={"plot": {"backgroundColor": "#f5f5f5"}}))
+    serve_component(page, pn.Column(vizzu, pn.Row(circle, stream, patch, style)))
 
-    msgs, _ = serve_component(page, vizzu)
-
-    canvas = page.locator("canvas")
-    expect(canvas).to_have_count(1)
-    page.wait_for_timeout(300)
-    initial = canvas.screenshot()
-
-    vizzu.animate({"geometry": "circle"})
-    wait_until(lambda: canvas.screenshot() != initial, page)
-    after_circle = canvas.screenshot()
-
-    vizzu.stream({"Name": ["Patrick"], "Weight": [120]})
-    wait_until(lambda: canvas.screenshot() != after_circle, page)
-    after_stream = canvas.screenshot()
-
-    vizzu.patch({"Weight": [(0, 140)]})
-    wait_until(lambda: canvas.screenshot() != after_stream, page)
-
-    vizzu.tooltip = True
-    vizzu.style = {"plot": {"backgroundColor": "#f5f5f5"}}
-    page.wait_for_timeout(300)
-
-    assert [msg for msg in msgs if msg.type == "error" and "favicon" not in msg.location["url"]] == []
+    canvas = painted_canvas(page)
+    for button in (circle, stream, patch, style):
+        before = canvas.screenshot()
+        page.get_by_role("button", name=button.label).click()
+        wait_until(lambda before=before: canvas.screenshot() != before, page)
 
 
 def test_vizzu_preset(page):
@@ -130,11 +143,19 @@ def test_vizzu_preset(page):
         height=300,
         width=500,
     )
+    serve_component(page, vizzu)
+    painted_canvas(page)
 
-    msgs, _ = serve_component(page, vizzu)
 
-    canvas = page.locator("canvas")
-    expect(canvas).to_have_count(1)
-    page.wait_for_timeout(300)
-
-    assert [msg for msg in msgs if msg.type == "error" and "favicon" not in msg.location["url"]] == []
+def test_vizzu_remove_and_restore(page):
+    """Removing a view detaches the chart without breaking a later render."""
+    vizzu = Vizzu(DATA, config=CONFIG, width=500, height=300)
+    column = pn.Column(vizzu)
+    toggle = pn.widgets.Toggle(label="Show chart", value=True)
+    toggle.param.watch(lambda event: column.param.update(objects=[vizzu] if event.new else []), "value")
+    serve_component(page, pn.Column(toggle, column))
+    painted_canvas(page)
+    page.get_by_text("Show chart").click()
+    expect(page.locator("canvas")).to_have_count(0)
+    page.get_by_text("Show chart").click()
+    painted_canvas(page)
