@@ -8,39 +8,53 @@ from importlib.util import find_spec
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import pytest
+from bokeh.embed.bundle import extension_dirs
 from bokeh.resources import CDN, INLINE
 from panel.config import config
 from panel.io import resources
 
-from panel_vizzu import Vizzu, _bundle
+from panel_vizzu import Vizzu
 from panel_vizzu.panes import ASSETS
 
 
 @pytest.fixture(params=["1.2.3", "1.2.3.post1.dev2+gabc"])
 def version(request, monkeypatch):
-    monkeypatch.setattr(_bundle, "EXTENSION_CDN", resources.EXTENSION_CDN.copy())
-    monkeypatch.setattr(Vizzu, "_assets", replace(ASSETS, version=request.param))
     monkeypatch.setattr(resources, "NOTEBOOK_RESOURCES", True)
     monkeypatch.setattr(resources, "jupyter_endpoint_available", lambda: False)
-    with config.set(inline=False, autoreload=False):
+    with patch.dict(resources.EXTENSION_CDN), config.set(inline=False, autoreload=False):
+        resources.EXTENSION_CDN.pop(ASSETS.dist, None)
+        monkeypatch.setattr(Vizzu, "_assets", replace(ASSETS, version=request.param))
         yield request.param
 
 
-@pytest.mark.parametrize("mode", ["notebook", "inline", "jupyter", "server"])
-def test_bundle_location(mode, version, monkeypatch, document):
+@pytest.mark.parametrize("version", ["0.1.0", "0.1.0a1", "0.1.0b1", "0.1.0rc1", "0.1.0.dev1"], indirect=True)
+def test_cdn_registration(version):
+    """Only versions published by the build workflow register a CDN directory."""
+    if version == "0.1.0.dev1":
+        assert ASSETS.dist not in resources.EXTENSION_CDN
+    else:
+        assert resources.EXTENSION_CDN[ASSETS.dist] == f"https://cdn.holoviz.org/panel-vizzu/v{version}"
+
+
+@pytest.mark.parametrize(("mode", "autoreload"), [
+    ("notebook", False), ("inline", False), ("jupyter", False), ("server", False),
+    ("notebook", True), ("server", True),
+])
+def test_bundle_location(mode, autoreload, version, monkeypatch, document):
     if mode == "jupyter":
         monkeypatch.setattr(resources, "jupyter_endpoint_available", lambda: True)
         monkeypatch.setattr(resources, "jupyter_endpoint_root", lambda: "/user/panel-preview/")
     elif mode == "server":
         document._session_context = lambda: SimpleNamespace(server_context=True)
 
-    with config.set(inline=mode == "inline"), resources.set_resource_mode("server"):
+    with config.set(inline=mode == "inline", autoreload=autoreload), resources.set_resource_mode("server"):
         model = Vizzu().get_root(document)
 
-    if mode == "notebook" and version == "1.2.3":
+    if mode == "notebook" and version == "1.2.3" and not autoreload:
         assert model.esm == "https://cdn.holoviz.org/panel-vizzu/v1.2.3/panel-vizzu.bundle.js"
     elif mode in ("jupyter", "server"):
         prefix = "/user/panel-preview/" if mode == "jupyter" else "./"
@@ -68,9 +82,10 @@ def test_save(resource, version):
 
 def test_inline_wasm_uses_current_assets(monkeypatch, tmp_path):
     """Inline charts reuse the encoded wasm until the file changes."""
-    monkeypatch.setattr(_bundle, "extension_dirs", _bundle.extension_dirs.copy())
+    monkeypatch.setitem(extension_dirs, ASSETS.name, ASSETS.dist)
     assets = replace(ASSETS, dist=tmp_path, version="1.2.3.dev1")
     monkeypatch.setattr(Vizzu, "_assets", assets)
+    assert extension_dirs[ASSETS.name] == tmp_path
     shutil.copy(ASSETS.bundle, assets.bundle)
     wasm = tmp_path / "cvizzu.wasm"
     wasm.write_bytes(b"first")

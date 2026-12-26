@@ -1,6 +1,7 @@
 """UI tests rendering the Vizzu pane in a browser."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import panel as pn
@@ -10,7 +11,7 @@ from panel.io import resources
 from panel.io.save import file_html
 from panel.tests.util import CDN_DIST_PATTERN, serve_component, serve_local_dist, wait_until
 
-from panel_vizzu import Vizzu, _bundle
+from panel_vizzu import Vizzu
 from panel_vizzu.panes import ASSETS
 
 pytest.importorskip("playwright")
@@ -82,9 +83,8 @@ def test_vizzu_inline_offline(page, tmp_path):
 
 def test_vizzu_release_bundle(page, document, monkeypatch):
     """A CDN module resolves wasm against its own URL, not the notebook URL."""
-    monkeypatch.setattr(_bundle, "EXTENSION_CDN", resources.EXTENSION_CDN.copy())
-    monkeypatch.setattr(Vizzu, "_assets", replace(ASSETS, version="1.2.3"))
-    with resources.set_resource_mode("cdn"):
+    with patch.dict(resources.EXTENSION_CDN), resources.set_resource_mode("cdn"):
+        monkeypatch.setattr(Vizzu, "_assets", replace(ASSETS, version="1.2.3"))
         model = Vizzu(DATA, config=CONFIG, width=500, height=400).get_root(document)
 
     cdn = "https://cdn.holoviz.org/panel-vizzu/v1.2.3"
