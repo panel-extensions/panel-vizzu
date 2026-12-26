@@ -130,6 +130,28 @@ def test_vizzu_animate_and_stream_patch(page):
         wait_until(lambda before=before: canvas.screenshot() != before, page)
 
 
+@pytest.mark.parametrize("data", [None, {}], ids=["none", "empty"])
+def test_vizzu_populate_placeholder(page, data):
+    """The chart can receive its configured columns after initialization."""
+    vizzu = Vizzu(data, config=CONFIG, width=500, height=300)
+    populate = pn.widgets.Button(label="Populate")
+    populate.on_click(lambda _: vizzu.param.update(object=DATA))
+    serve_component(page, pn.Column(vizzu, populate))
+    expect(page.locator("canvas")).to_be_visible()
+    page.get_by_role("button", name="Populate").click()
+    painted_canvas(page)
+
+
+def test_vizzu_recovers_from_invalid_initial_geometry(page):
+    vizzu = Vizzu(DATA, config={**CONFIG, "geometry": "invalid"}, width=500, height=300)
+    circle = pn.widgets.Button(label="Circle")
+    circle.on_click(lambda _: vizzu.animate({"geometry": "circle"}))
+    messages, _ = serve_component(page, pn.Column(vizzu, circle))
+    wait_until(lambda: any(msg.text.startswith("Vizzu animation failed") for msg in messages), page)
+    page.get_by_role("button", name="Circle").click()
+    painted_canvas(page)
+
+
 def test_vizzu_recovers_after_invalid_geometry(page):
     """A rejected animation must not block subsequent changes."""
     vizzu = Vizzu(DATA, config=CONFIG, duration=0, width=500, height=300)

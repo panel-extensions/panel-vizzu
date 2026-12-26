@@ -88,28 +88,27 @@ export function render({model, el}) {
   container.style.height = "100%"
   el.append(container)
 
-  const pending = new Set()
+  const initial = new Set(["config", "data", "style"])
+  let pending = new Set(initial)
   let timeout
-  let animating = true
+  let animating = false
   let initialized = false
+  let rendered = false
   let destroyed = false
 
-  const state = {
-    config: buildConfig(model.config),
-    data: buildData(model._columns, model._source),
-    style: model.style || {},
-  }
   const wasmUrl = model.esm_constants.wasmUrl ?? new URL(wasmFile, import.meta.url).href
   Vizzu.options({wasmUrl})
-  const chart = new Vizzu(container, state)
+  const chart = new Vizzu(container)
 
   async function flush() {
-    if (destroyed || animating || !pending.size) {
+    if (!initialized || destroyed || animating || !pending.size) {
       return
     }
+    // A rejected first frame still needs its data and style on the next change.
+    const updates = rendered ? pending : initial
     // Column metadata and the source can arrive in separate notebook messages.
     const columns = new Set(model._source.columns())
-    if (pending.has("data") && (
+    if (updates.has("data") && (
       model._columns.length !== columns.size || model._columns.some(({name}) => !columns.has(name))
     )) {
       return
@@ -118,20 +117,21 @@ export function render({model, el}) {
       console.warn("Vizzu config not valid given current data.")
       return
     }
-    const change = {}
-    for (const prop of pending) {
-      if (prop === "config") {
-        change.config = buildConfig(model.config)
-      } else if (prop === "data") {
-        change.data = buildData(model._columns, model._source)
-      } else if (prop === "style") {
-        change.style = model.style || {}
-      }
-    }
-    pending.clear()
+    pending = new Set()
     animating = true
     try {
-      await chart.animate(change, buildAnimOptions(model))
+      const change = {}
+      if (updates.has("config")) {
+        change.config = buildConfig(model.config)
+      }
+      if (updates.has("data")) {
+        change.data = buildData(model._columns, model._source)
+      }
+      if (updates.has("style")) {
+        change.style = model.style || {}
+      }
+      await chart.animate(change, rendered ? buildAnimOptions(model) : "0ms")
+      rendered = true
     } catch (error) {
       if (!destroyed) {
         console.warn("Vizzu animation failed:", error)
@@ -171,8 +171,11 @@ export function render({model, el}) {
       })
     })
     vizzu.feature("tooltip", Boolean(model.tooltip))
-    animating = false
     flush()
+  }).catch((error) => {
+    if (!destroyed) {
+      console.error("Vizzu initialization failed:", error)
+    }
   })
 
   model.on("config", () => queue("config"))
