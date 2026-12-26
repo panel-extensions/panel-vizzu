@@ -7,7 +7,7 @@
 
 Interactive animated charts in [Panel](https://panel.holoviz.org/) apps and notebooks, powered by [Vizzu](https://lib.vizzuhq.com/).
 
-`panel-vizzu` is the standalone home of the `Vizzu` pane that used to ship with Panel core.
+`panel-vizzu` provides the `Vizzu` pane as a standalone package. Panel 1.x also includes `pn.pane.Vizzu`.
 
 ![Vizzu example](docs/assets/Vizzu.webp)
 
@@ -18,11 +18,11 @@ Interactive animated charts in [Panel](https://panel.holoviz.org/) apps and note
 - Built-in support for Vizzu chart presets (`preset` key in `config`)
 - Incremental data updates with `stream()` and `patch()` backed by a Bokeh `ColumnDataSource`
 - Interactive tooltips and click callbacks via `on_click()` and the `click` parameter
-- Self-contained ESM bundle with Vizzu JS and WebAssembly embedded, so charts work offline without a CDN
+- Offline notebooks and HTML exports with inline resources
 
 ## Installation
 
-Install via `pip`:
+Install with Python 3.12 or later and Panel 1.11 or later:
 
 ```bash
 pip install panel-vizzu
@@ -62,6 +62,18 @@ chart.animate({"geometry": "circle"})
 
 Put the code in `app.py` and serve it with `panel serve app.py`, or run it in a notebook.
 
+## Loading resources
+
+Panel servers and the Panel Jupyter server extension serve the JavaScript and WebAssembly files from the installed package. Other notebooks and HTML exports use the HoloViz CDN for releases. Development builds embed the files instead.
+
+For offline use, call `pn.extension(inline=True)` in a notebook or save a self-contained HTML file:
+
+```python
+chart.save("chart.html", resources="inline")
+```
+
+Python callbacks such as `on_click` need a running Python session.
+
 See the [reference notebook](examples/reference/Vizzu.ipynb) for examples covering column types, presets, click events, and interactive controls.
 
 ## Migrating from `pn.pane.Vizzu`
@@ -83,11 +95,11 @@ Vizzu(...)
 
 ## Development
 
-The frontend lives in `src/panel_vizzu/models/vizzu.js` and is compiled together with Vizzu JS and its WebAssembly module into `src/panel_vizzu/dist/panel-vizzu.bundle.js`. With [pixi](https://pixi.sh):
+The frontend lives in `src/panel_vizzu/models/vizzu.js` and compiles to `src/panel_vizzu/dist/panel-vizzu.bundle.js`. The browser loads `cvizzu.wasm` from the same directory. With [pixi](https://pixi.sh):
 
 ```bash
 pixi run postinstall        # editable install
-pixi run compile            # build src/panel_vizzu/dist/panel-vizzu.bundle.js
+pixi run compile            # rebuild the JavaScript and WebAssembly assets
 pixi run test               # unit tests
 pixi run -e test-ui test-ui # Playwright UI tests
 ```

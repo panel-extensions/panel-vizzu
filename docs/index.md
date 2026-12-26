@@ -2,7 +2,7 @@
 
 Interactive animated charts in [Panel](https://panel.holoviz.org/) apps and notebooks, powered by [Vizzu](https://lib.vizzuhq.com/).
 
-`panel-vizzu` is the standalone home of the `Vizzu` pane that used to ship with Panel core.
+`panel-vizzu` provides the `Vizzu` pane as a standalone package. Panel 1.x also includes `pn.pane.Vizzu`.
 
 ![Vizzu example](assets/Vizzu.webp)
 
@@ -13,11 +13,11 @@ Interactive animated charts in [Panel](https://panel.holoviz.org/) apps and note
 - Built-in support for Vizzu chart presets (`preset` key in `config`)
 - Incremental data updates with `stream()` and `patch()` backed by a Bokeh `ColumnDataSource`
 - Interactive tooltips and click callbacks via `on_click()` and the `click` parameter
-- Self-contained ESM bundle with Vizzu JS and WebAssembly embedded, so charts work offline without a CDN
+- Offline notebooks and HTML exports with inline resources
 
 ## Installation
 
-Install via `pip`:
+Install with Python 3.12 or later and Panel 1.11 or later:
 
 ```bash
 pip install panel-vizzu
@@ -57,5 +57,17 @@ chart.animate({"geometry": "circle"})
 
 Put the code in `app.py` and serve it with `panel serve app.py`, or run it in a notebook.
 
-The [reference notebook](https://github.com/panel-extensions/panel-vizzu/blob/main/examples/reference/Vizzu.ipynb) documents every parameter and method of the `Vizzu` pane.
+## Loading resources
+
+Panel servers and the Panel Jupyter server extension serve the JavaScript and WebAssembly files from the installed package. Other notebooks and HTML exports use the HoloViz CDN for releases. Development builds embed the files instead.
+
+For offline use, call `pn.extension(inline=True)` in a notebook or save a self-contained HTML file:
+
+```python
+chart.save("chart.html", resources="inline")
+```
+
+Python callbacks such as `on_click` need a running Python session.
+
+The [reference notebook](https://github.com/panel-extensions/panel-vizzu/blob/main/examples/reference/Vizzu.ipynb) covers presets, column types, click events and interactive controls.
 Code written against `pn.pane.Vizzu` mostly needs an import change; see [Migrating from Panel](migration.md).
